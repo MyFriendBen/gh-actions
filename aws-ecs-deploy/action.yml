@@ -1,0 +1,64 @@
+name: Deploy a service to AWS (ECS)
+description: >
+  Builds the repo with Cloud Native Buildpacks, pushes the image to ECR, registers new
+  task definition revisions, optionally runs a release command, and rolls out the
+  services. Runs scripts/deploy-service.sh from this repo. The job must already have
+  AWS credentials (aws-actions/configure-aws-credentials).
+
+inputs:
+  deploy-config:
+    description: The environment's AWS_DEPLOY_CONFIG variable (JSON of names and IDs).
+    required: true
+  image-repository:
+    description: ECR repository key, e.g. benefits-api. Every service built from it is deployed.
+    required: true
+  source-path:
+    description: Path of the checked-out application repo.
+    required: false
+    default: .
+  release-task:
+    description: Service whose task definition runs the release command, e.g. benefits-api-ops.
+    required: false
+    default: ""
+  release-command:
+    description: Command to run before any service takes the new code, e.g. "bash bin/release.sh".
+    required: false
+    default: ""
+  build-env-vars:
+    description: >
+      Space-separated names of environment variables to pass to the build, for
+      build-time values that are secret. Set them in the step's `env`.
+    required: false
+    default: ""
+  pack-version:
+    description: Version of the pack CLI to install.
+    required: false
+    default: "0.40.10"
+
+runs:
+  using: composite
+  steps:
+    - name: Install pack
+      shell: bash
+      env:
+        PACK_VERSION: ${{ inputs.pack-version }}
+      run: |
+        curl -fsSL "https://github.com/buildpacks/pack/releases/download/v${PACK_VERSION}/pack-v${PACK_VERSION}-linux.tgz" |
+          sudo tar -xz -C /usr/local/bin pack
+        pack version
+
+    - name: Build, push and deploy
+      shell: bash
+      env:
+        MFB_DEPLOY_CONFIG: ${{ inputs.deploy-config }}
+        BUILD_ENV_VARS: ${{ inputs.build-env-vars }}
+        IMAGE_REPOSITORY: ${{ inputs.image-repository }}
+        SOURCE_PATH: ${{ inputs.source-path }}
+        RELEASE_TASK: ${{ inputs.release-task }}
+        RELEASE_COMMAND: ${{ inputs.release-command }}
+      run: |
+        args=("$IMAGE_REPOSITORY" "$SOURCE_PATH")
+        if [[ -n "$RELEASE_TASK" ]]; then
+          args+=(--release-task "$RELEASE_TASK" --release-command "$RELEASE_COMMAND")
+        fi
+        "$GITHUB_ACTION_PATH/../scripts/deploy-service.sh" "${args[@]}"

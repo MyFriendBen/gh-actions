@@ -1,0 +1,27 @@
+name: Run a one-off command on AWS (ECS)
+description: >
+  Runs a command in a service's task definition, like `heroku run`, follows its logs
+  and fails if it exits non-zero. Runs scripts/run-task.sh from this repo. The job must
+  already have AWS credentials (aws-actions/configure-aws-credentials).
+
+inputs:
+  deploy-config:
+    description: The environment's AWS_DEPLOY_CONFIG variable (JSON of names and IDs).
+    required: true
+  service:
+    description: Service whose task definition runs the command, e.g. benefits-api-ops.
+    required: true
+  command:
+    description: The command, as one string, e.g. "python manage.py migrate".
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Run the command
+      shell: bash
+      env:
+        MFB_DEPLOY_CONFIG: ${{ inputs.deploy-config }}
+        SERVICE: ${{ inputs.service }}
+        COMMAND: ${{ inputs.command }}
+      run: '"$GITHUB_ACTION_PATH/../scripts/run-task.sh" "$SERVICE" "$COMMAND"'

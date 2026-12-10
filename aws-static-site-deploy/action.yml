@@ -1,0 +1,34 @@
+name: Publish a static site to AWS (S3 + CloudFront)
+description: >
+  Uploads an already-built single-page app to the site's bucket and invalidates its
+  CloudFront distribution. Runs scripts/deploy-static-site.sh from this repo. Build the
+  site in an earlier step; the job must already have AWS credentials
+  (aws-actions/configure-aws-credentials).
+
+inputs:
+  deploy-config:
+    description: The environment's AWS_DEPLOY_CONFIG variable (JSON of names and IDs).
+    required: true
+  site:
+    description: Static site name in the infra repo, e.g. screener.
+    required: true
+  build-dir:
+    description: Directory holding the built site (with index.html).
+    required: false
+    default: build
+  immutable-dir:
+    description: Directory inside the build whose file names contain a content hash (static for Create React App, assets for Vite).
+    required: false
+    default: static
+
+runs:
+  using: composite
+  steps:
+    - name: Publish
+      shell: bash
+      env:
+        MFB_DEPLOY_CONFIG: ${{ inputs.deploy-config }}
+        SITE: ${{ inputs.site }}
+        BUILD_DIR: ${{ inputs.build-dir }}
+        IMMUTABLE_DIR: ${{ inputs.immutable-dir }}
+      run: '"$GITHUB_ACTION_PATH/../scripts/deploy-static-site.sh" "$SITE" "$BUILD_DIR" --immutable-dir "$IMMUTABLE_DIR"'
