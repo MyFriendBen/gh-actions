@@ -1,6 +1,6 @@
 name: Deploy a service to AWS (ECS)
 description: >
-  Builds the repo with Cloud Native Buildpacks, pushes the image to ECR, registers new
+  Builds the repo's image (Cloud Native Buildpacks, or a Dockerfile), pushes it to ECR, registers new
   task definition revisions, optionally runs a release command, and rolls out the
   services. Runs scripts/deploy-service.sh from this repo. The job must already have
   AWS credentials (aws-actions/configure-aws-credentials).
@@ -30,6 +30,12 @@ inputs:
       build-time values that are secret. Set them in the step's `env`.
     required: false
     default: ""
+  dockerfile:
+    description: >
+      Path of a Dockerfile in the repo. When set, the image is built from it (its
+      directory is the build context) instead of with buildpacks.
+    required: false
+    default: ""
   pack-version:
     description: Version of the pack CLI to install.
     required: false
@@ -39,6 +45,7 @@ runs:
   using: composite
   steps:
     - name: Install pack
+      if: inputs.dockerfile == ''
       shell: bash
       env:
         PACK_VERSION: ${{ inputs.pack-version }}
@@ -56,9 +63,13 @@ runs:
         SOURCE_PATH: ${{ inputs.source-path }}
         RELEASE_TASK: ${{ inputs.release-task }}
         RELEASE_COMMAND: ${{ inputs.release-command }}
+        DOCKERFILE: ${{ inputs.dockerfile }}
       run: |
         args=("$IMAGE_REPOSITORY" "$SOURCE_PATH")
         if [[ -n "$RELEASE_TASK" ]]; then
           args+=(--release-task "$RELEASE_TASK" --release-command "$RELEASE_COMMAND")
+        fi
+        if [[ -n "$DOCKERFILE" ]]; then
+          args+=(--dockerfile "$DOCKERFILE")
         fi
         "$GITHUB_ACTION_PATH/../scripts/deploy-service.sh" "${args[@]}"

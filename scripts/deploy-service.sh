@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 #
-# Build an application repo with Cloud Native Buildpacks, push the image to ECR, and
-# deploy it to every task definition in the environment that uses that image
-# (e.g. benefits-api and benefits-api-ops).
+# Build an application repo's image (with Cloud Native Buildpacks, or with a Dockerfile
+# if --dockerfile is given), push it to ECR, and deploy it to every task definition in
+# the environment that uses that image (e.g. benefits-api and benefits-api-ops).
 #
 # Usage:
 #   MFB_DEPLOY_CONFIG='<json>' scripts/deploy-service.sh <image-repository> <path-to-repo>
 #       [--release-task <service> --release-command "<command>"] [--allow-dirty]
+#       [--dockerfile <path-in-repo>]
 #
-# Example:
+# Examples:
 #   scripts/deploy-service.sh benefits-api ../benefits-api \
 #       --release-task benefits-api-ops --release-command "bash bin/release.sh"
+#   scripts/deploy-service.sh metabase ../data-queries --dockerfile dashboards/Dockerfile.web
 #
 # Order:
 #   1. Build and push the image, tagged with the repo's git commit (12 characters).
@@ -28,10 +30,14 @@
 # belongs in it. BUILD_ENV_VARS (space-separated names) additionally passes those
 # variables from this script's environment, for build-time values that are secret.
 #
+# --dockerfile builds with `docker buildx build` instead of buildpacks, for a repo that
+# ships its own Dockerfile. The path is relative to the repo, and the Dockerfile's
+# directory is the build context. The build-time settings above do not apply to it.
+#
 # --allow-dirty builds uncommitted changes, tagged <commit>-dirty-<timestamp>.
 #
-# Requires: pack (>= 0.35, for --platform), Docker running, aws (with credentials for
-# the environment), jq, git.
+# Requires: Docker running, aws (with credentials for the environment), jq, git, and
+# pack (>= 0.35, for --platform) unless --dockerfile is used.
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -40,13 +46,14 @@ BUILDER="${BUILDER:-heroku/builder:24}"
 PLATFORM="linux/amd64" # must match the task definitions' cpu_architecture (X86_64)
 
 usage() {
-  sed -n '7,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '7,15p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
 ALLOW_DIRTY=false
 RELEASE_TASK=""
 RELEASE_COMMAND=""
+DOCKERFILE=""
 ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -61,6 +68,11 @@ while [[ $# -gt 0 ]]; do
       RELEASE_COMMAND="$2"
       shift
       ;;
+    --dockerfile)
+      [[ $# -ge 2 ]] || usage
+      DOCKERFILE="$2"
+      shift
+      ;;
     -h | --help) usage ;;
     *) ARGS+=("$1") ;;
   esac
@@ -73,7 +85,12 @@ fi
 IMAGE_REPO_KEY="${ARGS[0]}"
 SRC_DIR="$(cd "${ARGS[1]}" && pwd)"
 
-require_tools pack docker aws jq git
+if [[ -n "$DOCKERFILE" ]]; then
+  [[ -f "$SRC_DIR/$DOCKERFILE" ]] || die "$SRC_DIR/$DOCKERFILE not found"
+  require_tools docker aws jq git
+else
+  require_tools pack docker aws jq git
+fi
 load_deploy_config
 docker info >/dev/null 2>&1 || die "Docker is not running"
 
@@ -121,25 +138,36 @@ else
   echo "Logging Docker in to $REGISTRY..."
   aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 
-  BUILD_ENV_ARGS=()
-  BUILD_ENV_FILE="$SRC_DIR/.github/aws-build.env"
-  if [[ -f "$BUILD_ENV_FILE" ]]; then
-    echo "Using build-time settings from .github/aws-build.env"
-    BUILD_ENV_ARGS+=(--env-file "$BUILD_ENV_FILE")
-  fi
-  for name in ${BUILD_ENV_VARS:-}; do
-    [[ -n "${!name:-}" ]] || die "BUILD_ENV_VARS names $name, which is not set"
-    echo "Passing $name to the build"
-    BUILD_ENV_ARGS+=(--env "$name") # name only: pack reads the value from the environment
-  done
+  if [[ -n "$DOCKERFILE" ]]; then
+    echo "Building $DOCKERFILE for $PLATFORM and pushing..."
+    docker buildx build \
+      --platform "$PLATFORM" \
+      --file "$SRC_DIR/$DOCKERFILE" \
+      --tag "$IMAGE" \
+      --provenance=false \
+      --push \
+      "$(dirname "$SRC_DIR/$DOCKERFILE")"
+  else
+    BUILD_ENV_ARGS=()
+    BUILD_ENV_FILE="$SRC_DIR/.github/aws-build.env"
+    if [[ -f "$BUILD_ENV_FILE" ]]; then
+      echo "Using build-time settings from .github/aws-build.env"
+      BUILD_ENV_ARGS+=(--env-file "$BUILD_ENV_FILE")
+    fi
+    for name in ${BUILD_ENV_VARS:-}; do
+      [[ -n "${!name:-}" ]] || die "BUILD_ENV_VARS names $name, which is not set"
+      echo "Passing $name to the build"
+      BUILD_ENV_ARGS+=(--env "$name") # name only: pack reads the value from the environment
+    done
 
-  echo "Building with $BUILDER for $PLATFORM and pushing..."
-  pack build "$IMAGE" \
-    --builder "$BUILDER" \
-    --path "$SRC_DIR" \
-    --platform "$PLATFORM" \
-    "${BUILD_ENV_ARGS[@]+"${BUILD_ENV_ARGS[@]}"}" \
-    --publish
+    echo "Building with $BUILDER for $PLATFORM and pushing..."
+    pack build "$IMAGE" \
+      --builder "$BUILDER" \
+      --path "$SRC_DIR" \
+      --platform "$PLATFORM" \
+      "${BUILD_ENV_ARGS[@]+"${BUILD_ENV_ARGS[@]}"}" \
+      --publish
+  fi
 fi
 
 # --- Register new task definition revisions -----------------------------------
