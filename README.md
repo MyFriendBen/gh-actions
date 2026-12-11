@@ -9,7 +9,7 @@ actions. Nothing secret belongs here.
 
 | Action | What it does | Script it runs |
 |---|---|---|
-| `aws-ecs-deploy` | Builds the repo's image (Cloud Native Buildpacks, or the repo's Dockerfile with the `dockerfile` input), pushes it to ECR, optionally runs a release command, rolls out the ECS services | `scripts/deploy-service.sh` |
+| `aws-ecs-deploy` | Builds the repo with Cloud Native Buildpacks, pushes the image to ECR, optionally runs a release command, rolls out the ECS services | `scripts/deploy-service.sh` |
 | `aws-ecs-run-task` | Runs a one-off command in a service's task definition, like `heroku run` | `scripts/run-task.sh` |
 | `aws-static-site-deploy` | Uploads a built single-page app to S3 and invalidates CloudFront | `scripts/deploy-static-site.sh` |
 
