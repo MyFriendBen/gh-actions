@@ -1,0 +1,56 @@
+name: Terraform plan and apply
+description: >
+  Plans a Terraform root module and shows the plan in the job summary. With
+  `apply: true`, applies exactly that plan. Runs scripts/terraform-plan-apply.sh from
+  this repo. The job must already have AWS credentials
+  (aws-actions/configure-aws-credentials) for the module's state and resources.
+
+inputs:
+  working-directory:
+    description: Directory of the Terraform root module, e.g. envs/staging.
+    required: true
+  apply:
+    description: "'true' applies the plan if it has changes. Anything else only plans."
+    required: false
+    default: "false"
+  terraform-version:
+    description: Terraform version, or a constraint such as "~1.14".
+    required: false
+    default: "~1.14"
+  lock-timeout:
+    description: How long to wait for another run's state lock, e.g. 10m.
+    required: false
+    default: "10m"
+
+outputs:
+  changes:
+    description: "'true' if the plan has changes."
+    value: ${{ steps.terraform.outputs.changes }}
+  applied:
+    description: "'true' if the plan was applied."
+    value: ${{ steps.terraform.outputs.applied }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Terraform
+      uses: hashicorp/setup-terraform@v3
+      with:
+        terraform_version: ${{ inputs.terraform-version }}
+        # The wrapper hides terraform's exit code, which the script reads.
+        terraform_wrapper: false
+
+    - name: Plan${{ inputs.apply == 'true' && ' and apply' || '' }}
+      id: terraform
+      shell: bash
+      env:
+        WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        APPLY: ${{ inputs.apply }}
+        TERRAFORM_LOCK_TIMEOUT: ${{ inputs.lock-timeout }}
+        TF_IN_AUTOMATION: "true"
+      run: |
+        args=("$WORKING_DIRECTORY")
+        if [[ "$APPLY" == "true" ]]; then
+          args+=(--apply)
+        fi
+        "$GITHUB_ACTION_PATH/../scripts/terraform-plan-apply.sh" "${args[@]}"

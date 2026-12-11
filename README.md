@@ -86,3 +86,20 @@ the `infra` repo's Terraform outputs. Its shape is documented at the top of
 Workflows use `@main`, so a change here takes effect on the next deploy of every repo.
 Test a change from a branch first by pointing one workflow at
 `MyFriendBen/gh-actions/aws-ecs-deploy@<branch>`.
+
+## Terraform
+
+| Action | What it does | Script it runs |
+|---|---|---|
+| `terraform` | Plans a Terraform root module, shows the plan in the job summary, and with `apply: true` applies exactly that plan | `scripts/terraform-plan-apply.sh` |
+
+The job signs in to AWS first (`aws-actions/configure-aws-credentials`) with a role
+that can read the state and manage the module's resources. The `infra` repo's
+`Terraform` workflow uses it; see that repo's README, "Terraform from GitHub Actions".
+
+```yaml
+- uses: MyFriendBen/gh-actions/terraform@main
+  with:
+    working-directory: envs/staging
+    apply: true
+```
