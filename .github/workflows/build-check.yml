@@ -1,0 +1,62 @@
+name: Build check
+
+# Builds test/sample-app with the aws-ecs-deploy action in build-only mode: the same
+# pack install, Docker setup and `pack build` a real deploy runs, without AWS.
+#
+# - On a pull request it proves a change to the action or its scripts still builds.
+# - Every day it catches a new runner image or a new builder breaking the build
+#   before an application's deploy does.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 11 * * *" # daily, 11:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the sample app
+    # The label the application repos' deploy jobs use, so this sees what they see.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Docker on this runner
+        run: |
+          docker version --format 'Docker {{.Server.Version}}'
+          docker info --format 'Image store: {{.Driver}} {{json .DriverStatus}}'
+
+      - name: Build
+        uses: ./aws-ecs-deploy
+        with:
+          build-only: "true"
+          image-repository: sample-app
+          source-path: test/sample-app
+
+      - name: Run the image
+        run: |
+          image="$(docker images --format '{{.Repository}}:{{.Tag}}' sample-app | head -n1)"
+          [[ -n "$image" ]] || { echo "::error::the build left no sample-app image"; exit 1; }
+          docker run --detach --name sample-app --env PORT=8000 --publish 127.0.0.1:8000:8000 "$image"
+          for _ in $(seq 1 20); do
+            if [[ "$(curl -fsS http://127.0.0.1:8000/ 2>/dev/null)" == "ok" ]]; then
+              echo "The sample app answered."
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sample-app
+          echo "::error::the sample app did not answer"
+          exit 1

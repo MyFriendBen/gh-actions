@@ -7,8 +7,11 @@ description: >
 
 inputs:
   deploy-config:
-    description: The environment's AWS_DEPLOY_CONFIG variable (JSON of names and IDs).
-    required: true
+    description: >
+      The environment's AWS_DEPLOY_CONFIG variable (JSON of names and IDs). Required
+      unless build-only is true.
+    required: false
+    default: ""
   image-repository:
     description: ECR repository key, e.g. benefits-api. Every service built from it is deployed.
     required: true
@@ -30,6 +33,18 @@ inputs:
       build-time values that are secret. Set them in the step's `env`.
     required: false
     default: ""
+  rebuild:
+    description: >
+      "true" builds and deploys the commit even if its image is already in ECR, under
+      a <commit>-rebuild-<timestamp> tag. For testing a change to the build itself.
+    required: false
+    default: "false"
+  build-only:
+    description: >
+      "true" builds the image into the runner's Docker and stops: no push, no deploy,
+      no AWS credentials. image-repository is then just the local image name.
+    required: false
+    default: "false"
   pack-version:
     description: Version of the pack CLI to install.
     required: false
@@ -56,8 +71,12 @@ runs:
         SOURCE_PATH: ${{ inputs.source-path }}
         RELEASE_TASK: ${{ inputs.release-task }}
         RELEASE_COMMAND: ${{ inputs.release-command }}
+        REBUILD: ${{ inputs.rebuild }}
+        BUILD_ONLY: ${{ inputs.build-only }}
       run: |
         args=("$IMAGE_REPOSITORY" "$SOURCE_PATH")
+        if [[ "$BUILD_ONLY" == "true" ]]; then args+=(--build-only); fi
+        if [[ "$REBUILD" == "true" ]]; then args+=(--rebuild); fi
         if [[ -n "$RELEASE_TASK" ]]; then
           args+=(--release-task "$RELEASE_TASK" --release-command "$RELEASE_COMMAND")
         fi
