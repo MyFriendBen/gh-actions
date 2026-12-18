@@ -84,8 +84,47 @@ the `infra` repo's Terraform outputs. Its shape is documented at the top of
 ### Changing these actions
 
 Workflows use `@main`, so a change here takes effect on the next deploy of every repo.
-Test a change from a branch first by pointing one workflow at
-`MyFriendBen/gh-actions/aws-ecs-deploy@<branch>`.
+Test it first, in two steps:
+
+1. **Build check (automatic).** `.github/workflows/build-check.yml` builds
+   `test/sample-app` with `aws-ecs-deploy` in build-only mode and runs the image. It
+   uses no AWS. It runs on every pull request here, and once a day on `main` so that a
+   new runner image or builder that breaks the build shows up here first.
+2. **A real staging deploy from the branch.** In an application repo whose staging
+   workflow has the inputs (see below), open Actions, choose "AWS Deploy to Staging",
+   "Run workflow", and set "gh-actions ref" to your branch. Tick "Rebuild" when the
+   change affects the build: every commit on `main` is already in ECR, and without it
+   the build is skipped.
+
+The environments only deploy from `main`, so pointing a branch of an application repo
+at `aws-ecs-deploy@<branch>` does not work. The staging workflow takes the ref as an
+input instead, checks this repo out at it, and runs the action from the checkout:
+
+```yaml
+      - uses: actions/checkout@v7
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: MyFriendBen/gh-actions
+          ref: ${{ inputs.gh-actions-ref }}   # default: main
+          path: gh-actions
+          persist-credentials: false
+
+      # ...sign in to AWS...
+
+      - uses: ./gh-actions/aws-ecs-deploy
+        with:
+          deploy-config: ${{ vars.AWS_DEPLOY_CONFIG }}
+          image-repository: ai-service
+          source-path: app
+          rebuild: ${{ inputs.rebuild }}
+```
+
+The application is checked out into `app` so that the `gh-actions` checkout is not
+part of what gets built.
 
 ## Terraform
 
