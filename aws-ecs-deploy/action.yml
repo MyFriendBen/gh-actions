@@ -45,6 +45,12 @@ inputs:
       no AWS credentials. image-repository is then just the local image name.
     required: false
     default: "false"
+  docker-version:
+    description: >
+      Docker version to install when the runner's own Docker is older than 29.9.0
+      (see the "Check the runner's Docker" step).
+    required: false
+    default: "v29.10.2"
   pack-version:
     description: Version of the pack CLI to install.
     required: false
@@ -61,6 +67,32 @@ runs:
         curl -fsSL "https://github.com/buildpacks/pack/releases/download/v${PACK_VERSION}/pack-v${PACK_VERSION}-linux.tgz" |
           sudo tar -xz -C /usr/local/bin pack
         pack version
+
+    # Docker before 29.9.0 with the containerd image store can pull an image without
+    # all of its blobs, and pack then fails, now and then, with "failed to fetch base
+    # layers ... no such file or directory" (buildpacks/pack#2747). The hosted runners
+    # ship 29.4.2, so install a Docker that has the fix. Once the runners ship 29.9.0
+    # or later the install is skipped, and these two steps can be deleted.
+    - name: Check the runner's Docker
+      id: docker
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        version="$(docker version --format '{{.Server.Version}}')"
+        if [[ "$(printf '%s\n' 29.9.0 "$version" | sort -V | head -n1)" == 29.9.0 ]]; then
+          echo "Docker $version has the image store fix; keeping it."
+          echo "upgrade=false" >>"$GITHUB_OUTPUT"
+        else
+          echo "Docker $version is older than 29.9.0; installing a newer one for this job."
+          echo "upgrade=true" >>"$GITHUB_OUTPUT"
+        fi
+
+    - name: Install a newer Docker
+      if: steps.docker.outputs.upgrade == 'true'
+      uses: docker/setup-docker-action@v5
+      with:
+        version: ${{ inputs.docker-version }}
+        set-host: true # later steps in the job, and pack, use this Docker
 
     - name: Build, push and deploy
       shell: bash
