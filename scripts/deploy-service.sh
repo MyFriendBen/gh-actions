@@ -6,7 +6,8 @@
 #
 # Usage:
 #   MFB_DEPLOY_CONFIG='<json>' scripts/deploy-service.sh <image-repository> <path-to-repo>
-#       [--release-task <service> --release-command "<command>"] [--allow-dirty]
+#       [--release-task <service> --release-command "<command>"] [--allow-dirty] [--rebuild]
+#   scripts/deploy-service.sh --build-only <image-name> <path-to-repo>
 #
 # Example:
 #   scripts/deploy-service.sh benefits-api ../benefits-api \
@@ -30,8 +31,15 @@
 #
 # --allow-dirty builds uncommitted changes, tagged <commit>-dirty-<timestamp>.
 #
-# Requires: pack (>= 0.35, for --platform), Docker running, aws (with credentials for
-# the environment), jq, git.
+# --rebuild builds and deploys the commit even if its image is already in ECR, tagged
+# <commit>-rebuild-<timestamp>. Use it to test a change to the build itself (these
+# scripts, the builder, the runner) on a commit that is already deployed.
+#
+# --build-only builds the image into the local Docker daemon and stops: no push, no
+# deploy, no AWS and no MFB_DEPLOY_CONFIG. It is what this repo's build check runs.
+#
+# Requires: pack (>= 0.35, for --platform), Docker running, git; and, unless
+# --build-only, aws (with credentials for the environment) and jq.
 
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -40,17 +48,21 @@ BUILDER="${BUILDER:-heroku/builder:24}"
 PLATFORM="linux/amd64" # must match the task definitions' cpu_architecture (X86_64)
 
 usage() {
-  sed -n '7,13p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '7,14p' "$0" | sed 's/^# \{0,1\}//'
   exit 1
 }
 
 ALLOW_DIRTY=false
+REBUILD=false
+BUILD_ONLY=false
 RELEASE_TASK=""
 RELEASE_COMMAND=""
 ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --allow-dirty) ALLOW_DIRTY=true ;;
+    --rebuild) REBUILD=true ;;
+    --build-only) BUILD_ONLY=true ;;
     --release-task)
       [[ $# -ge 2 ]] || usage
       RELEASE_TASK="$2"
@@ -70,12 +82,66 @@ done
 if [[ -n "$RELEASE_TASK" && -z "$RELEASE_COMMAND" ]] || [[ -z "$RELEASE_TASK" && -n "$RELEASE_COMMAND" ]]; then
   die "--release-task and --release-command go together"
 fi
+if [[ "$BUILD_ONLY" == true && -n "$RELEASE_TASK" ]]; then
+  die "--build-only does not deploy, so it cannot take --release-task"
+fi
 IMAGE_REPO_KEY="${ARGS[0]}"
 SRC_DIR="$(cd "${ARGS[1]}" && pwd)"
 
-require_tools pack docker aws jq git
-load_deploy_config
+if [[ "$BUILD_ONLY" == true ]]; then
+  require_tools pack docker git
+else
+  require_tools pack docker aws jq git
+  load_deploy_config
+fi
 docker info >/dev/null 2>&1 || die "Docker is not running"
+
+# --- Which commit, and its tag ------------------------------------------------
+
+COMMIT="$(git -C "$SRC_DIR" rev-parse --short=12 HEAD)"
+if [[ -n "$(git -C "$SRC_DIR" status --porcelain)" ]]; then
+  [[ "$ALLOW_DIRTY" == true ]] || die "$SRC_DIR has uncommitted changes (commit them, or pass --allow-dirty)"
+  TAG="$COMMIT-dirty-$(date -u +%Y%m%d%H%M%S)"
+elif [[ "$REBUILD" == true ]]; then
+  TAG="$COMMIT-rebuild-$(date -u +%Y%m%d%H%M%S)"
+else
+  TAG="$COMMIT"
+fi
+
+# pack_build <image> [extra pack arguments...]: builds $SRC_DIR into <image>.
+pack_build() {
+  local image="$1"
+  shift
+  local build_env_args=() build_env_file="$SRC_DIR/.github/aws-build.env" name
+  if [[ -f "$build_env_file" ]]; then
+    echo "Using build-time settings from .github/aws-build.env"
+    build_env_args+=(--env-file "$build_env_file")
+  fi
+  for name in ${BUILD_ENV_VARS:-}; do
+    [[ -n "${!name:-}" ]] || die "BUILD_ENV_VARS names $name, which is not set"
+    echo "Passing $name to the build"
+    build_env_args+=(--env "$name") # name only: pack reads the value from the environment
+  done
+
+  pack build "$image" \
+    --builder "$BUILDER" \
+    --path "$SRC_DIR" \
+    --platform "$PLATFORM" \
+    "${build_env_args[@]+"${build_env_args[@]}"}" \
+    "$@"
+}
+
+if [[ "$BUILD_ONLY" == true ]]; then
+  IMAGE="$IMAGE_REPO_KEY:$TAG"
+  echo "  Source:      $SRC_DIR ($TAG)"
+  echo "  Image:       $IMAGE (local Docker only; not pushed, not deployed)"
+  echo
+  echo "Building with $BUILDER for $PLATFORM..."
+  pack_build "$IMAGE"
+  echo
+  echo "Done: built $IMAGE."
+  exit 0
+fi
 
 # --- What to deploy -----------------------------------------------------------
 
@@ -97,13 +163,6 @@ if [[ -n "$RELEASE_TASK" ]]; then
     die "--release-task $RELEASE_TASK does not use the $IMAGE_REPO_KEY image"
 fi
 
-COMMIT="$(git -C "$SRC_DIR" rev-parse --short=12 HEAD)"
-if [[ -n "$(git -C "$SRC_DIR" status --porcelain)" ]]; then
-  [[ "$ALLOW_DIRTY" == true ]] || die "$SRC_DIR has uncommitted changes (commit them, or pass --allow-dirty)"
-  TAG="$COMMIT-dirty-$(date -u +%Y%m%d%H%M%S)"
-else
-  TAG="$COMMIT"
-fi
 IMAGE="$ECR_URL:$TAG"
 
 echo "  Environment: $ENV_NAME"
@@ -121,25 +180,8 @@ else
   echo "Logging Docker in to $REGISTRY..."
   aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY" >/dev/null
 
-  BUILD_ENV_ARGS=()
-  BUILD_ENV_FILE="$SRC_DIR/.github/aws-build.env"
-  if [[ -f "$BUILD_ENV_FILE" ]]; then
-    echo "Using build-time settings from .github/aws-build.env"
-    BUILD_ENV_ARGS+=(--env-file "$BUILD_ENV_FILE")
-  fi
-  for name in ${BUILD_ENV_VARS:-}; do
-    [[ -n "${!name:-}" ]] || die "BUILD_ENV_VARS names $name, which is not set"
-    echo "Passing $name to the build"
-    BUILD_ENV_ARGS+=(--env "$name") # name only: pack reads the value from the environment
-  done
-
   echo "Building with $BUILDER for $PLATFORM and pushing..."
-  pack build "$IMAGE" \
-    --builder "$BUILDER" \
-    --path "$SRC_DIR" \
-    --platform "$PLATFORM" \
-    "${BUILD_ENV_ARGS[@]+"${BUILD_ENV_ARGS[@]}"}" \
-    --publish
+  pack_build "$IMAGE" --publish
 fi
 
 # --- Register new task definition revisions -----------------------------------
